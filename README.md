@@ -43,7 +43,7 @@ Why the second command: Ollama's default context window is 4096 tokens, too smal
 
 ## Using it
 
-Both need Ollama running and `VAULT_PATH` (or `--vault` in the CLI) pointing to the vault. To try them without your real vault, use the fixture one: `tests/fixtures/vault`.
+Both need Ollama running and `VAULT_PATH` (or `--vault` in the CLI) pointing to the vault. To try them without your real vault, use the fixture one: `tests/fixtures/vault`. The first question after Ollama loads the model is slower (about 100 seconds, the model has to be loaded into memory, ~11 GB); the following ones take 15 to 40 seconds. Ollama unloads the model after 5 minutes without use.
 
 ### CLI (Typer)
 
