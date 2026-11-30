@@ -1,36 +1,11 @@
 import pytest
-from pydantic_ai import models
-from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from app.agent import agent, vault_from_env
 from app.schemas import NotesAnswer
 from app.vault import VaultError
-
-# Safety net: if any test tried to call a real model, it fails instead of spending tokens.
-models.ALLOW_MODEL_REQUESTS = False
-
-
-def parts_of(messages: list[ModelMessage], kind: type) -> list:
-    return [part for message in messages for part in message.parts if isinstance(part, kind)]
-
-
-# When a tool or the output validator raises ModelRetry, PydanticAI sends the model a tool return
-# with outcome "retried" whose content is the message. Successful tool returns have another outcome.
-def retries_in(messages: list[ModelMessage]) -> list[ToolReturnPart]:
-    return [part for part in parts_of(messages, ToolReturnPart) if part.outcome == "retried"]
-
-
-def returns_in(messages: list[ModelMessage]) -> dict:
-    return {
-        part.tool_name: part.content
-        for part in parts_of(messages, ToolReturnPart)
-        if part.outcome != "retried"
-    }
-
-
-def final_answer(info: AgentInfo, **fields) -> ModelResponse:
-    return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, fields)])
+from tests.helpers import final_answer, retries_in, returns_in
 
 
 # FunctionModel lets us write the model's "script" by hand. Here the model searches, reads the

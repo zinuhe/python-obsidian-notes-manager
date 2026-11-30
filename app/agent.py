@@ -34,7 +34,8 @@ agent = Agent(
         "Base the answer only on what the notes say. If they do not contain the answer, say so "
         "and return no sources. "
         "Answer in the language of the question. "
-        "In sources, list the paths of the notes you used, exactly as the tools returned them."
+        "In sources, list the paths of the notes you used, exactly as the tools returned them. "
+        "Do not mention the sources inside the answer text: they are shown separately."
     ),
     defer_model_check=True,
     # Qwen3 "thinks" before answering, which here took 1 to 3 minutes per question. Turning it off

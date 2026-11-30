@@ -2,7 +2,7 @@
 
 A local agent that searches an Obsidian vault and answers questions about it, citing the notes it used. Everything runs on your machine with Ollama: the vault never leaves it.
 
-> Status: the agent and its tools work (PydanticAI + Ollama) and are tested against a small fixture vault. There is no API or CLI yet: see the plan below.
+> Status: the agent works (PydanticAI + Ollama) and can be used from a CLI and from an HTTP API. It is tested against a small fixture vault; it has not been tried on a real vault yet (see the plan below).
 
 ## How it works
 
@@ -37,17 +37,37 @@ ollama pull qwen3:14b        # ~9 GB, the default model
 
 Ollama must be running (`ollama serve`, or the menu bar app).
 
-## Trying it
+## Using it
 
-There is no CLI yet. From the project root, against the fixture vault:
+Both need Ollama running and `VAULT_PATH` (or `--vault` in the CLI) pointing to the vault. To try them without your real vault, use the fixture one: `tests/fixtures/vault`.
+
+### CLI (Typer)
+
+[Typer](https://typer.tiangolo.com) builds the CLI from type hints (it is made by the author of FastAPI, on top of Click) and generates `--help`.
 
 ```
-VAULT_PATH=tests/fixtures/vault .venv/bin/python -c "
-import asyncio
-from app.agent import ask
-print(asyncio.run(ask('How long does Ollama keep a model loaded by default?')))
-"
+export VAULT_PATH=tests/fixtures/vault
+
+.venv/bin/python -m app.cli ask "How long does Ollama keep a model loaded by default?"
+.venv/bin/python -m app.cli search "keep model loaded"     # no model, just the search
+.venv/bin/python -m app.cli list Projects                  # no model, just the notes
+.venv/bin/python -m app.cli --help
 ```
+
+`ask` prints the answer and the notes it used. `search` and `list` use the vault directly and are handy to check what the agent can see.
+
+### API (FastAPI)
+
+```
+VAULT_PATH=tests/fixtures/vault .venv/bin/uvicorn app.main:app --reload
+
+curl -s "http://127.0.0.1:8000/ask?question=What%20did%20I%20write%20about%20videos%3F" | jq
+```
+
+- `GET /ask?question=...`: returns `{"answer": "...", "sources": ["Projects/Ollama setup.md"]}`. Interactive docs at `/docs`.
+- `GET /health`: the API is alive (it does not call the model or read the vault).
+- Response codes: `200` answer (it may say the notes do not contain it); `500` the vault is not configured (`VAULT_PATH` missing or the folder does not exist; the message never shows paths); `502` the model is unavailable or never produced a valid answer (generic message, the detail goes to the log).
+- On startup it logs the model and the vault (`Vault: ... (3 notes)`), and warns (it does not fail) if the vault is not configured.
 
 Environment variables:
 
@@ -61,7 +81,13 @@ Environment variables:
 .venv/bin/python -m pytest -v
 ```
 
-No model and no real vault are used: `tests/test_vault.py` tests the tools and the safety checks on the fixture vault (`tests/fixtures/vault/`) and on temporary folders; `tests/test_agent.py` runs the agent with PydanticAI's `FunctionModel` (a scripted fake model) to check that the tools reach the model, that invented sources and paths outside the vault are sent back for correction, and that `VAULT_PATH` is required.
+No real model and no real vault are used (`models.ALLOW_MODEL_REQUESTS = False` in `tests/conftest.py` makes any test fail if it tries to call one):
+
+- `tests/test_vault.py`: the tools and the safety checks, on the fixture vault (`tests/fixtures/vault/`) and on temporary folders.
+- `tests/test_agent.py`: the agent with PydanticAI's `FunctionModel` (a scripted fake model): the tools reach the model, invented sources and paths outside the vault are sent back for correction, and `VAULT_PATH` is required.
+- `tests/test_api.py`: the endpoint and its error codes (the vault is replaced with `app.dependency_overrides`), and the startup messages.
+- `tests/test_cli.py`: the CLI commands, with Typer's `CliRunner`.
+- `tests/helpers.py`: the fake model and helpers shared by the tests.
 
 ## Models: what I found
 
@@ -85,7 +111,7 @@ Other candidates for 24 GB of RAM, not tried yet (approximate, check ollama.com/
 ## Plan
 
 1. ~~Agent with PydanticAI + Ollama, basic tools, `VAULT_PATH`, tests on the fixture vault.~~ Done.
-2. A small API endpoint (FastAPI) or a CLI to ask questions.
+2. ~~A FastAPI endpoint and a CLI (Typer) to ask questions.~~ Done.
 3. Try it on the real vault with 10 to 15 real questions: check speed, quality and that long notes fit in the context window.
 4. Add `notes_by_tag(tag)` and `backlinks(note)` (the tags are in the frontmatter, links are `[[wikilinks]]`).
 5. Optional: embeddings (`nomic-embed-text` or `bge-m3` through Ollama) if keyword search falls short.
