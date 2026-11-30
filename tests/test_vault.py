@@ -1,6 +1,6 @@
 import pytest
 
-from app.vault import MAX_NOTE_CHARS, Vault, VaultError
+from app.vault import MAX_LISTED_NOTES, MAX_NOTE_CHARS, Vault, VaultError
 
 
 def test_list_notes_returns_all_notes_sorted(vault):
@@ -153,3 +153,23 @@ def test_snippet_skips_the_frontmatter_and_picks_the_best_line(vault):
     assert hit.path == "Projects/Ollama setup.md"
     assert hit.snippet != "- ollama"
     assert "5 minutes" in hit.snippet
+
+
+# Excalidraw drawings ("name.excalidraw.md") are mostly compressed JSON, not readable notes.
+def test_excalidraw_drawings_are_not_notes(tmp_path):
+    (tmp_path / "note.md").write_text("workbench plan")
+    (tmp_path / "workbench.excalidraw.md").write_text("workbench plan " + "x" * 1000)
+    vault = Vault(tmp_path)
+
+    assert vault.list_notes() == ["note.md"]
+    assert [hit.path for hit in vault.search_notes("workbench")] == ["note.md"]
+    with pytest.raises(VaultError):
+        vault.read_note("workbench.excalidraw.md")
+
+
+# The vault itself lists every note; only what is shown to the model is cut (see cut_listing).
+def test_list_notes_returns_every_note_even_in_a_big_vault(tmp_path):
+    for number in range(MAX_LISTED_NOTES + 5):
+        (tmp_path / f"note-{number:03d}.md").write_text("x")
+
+    assert len(Vault(tmp_path).list_notes()) == MAX_LISTED_NOTES + 5

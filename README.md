@@ -2,7 +2,7 @@
 
 A local agent that searches an Obsidian vault and answers questions about it, citing the notes it used. Everything runs on your machine with Ollama: the vault never leaves it.
 
-> Status: the agent works (PydanticAI + Ollama) and can be used from a CLI and from an HTTP API. It is tested against a small fixture vault; it has not been tried on a real vault yet (see the plan below).
+> Status: the agent works (PydanticAI + Ollama) and can be used from a CLI and from an HTTP API. It is tested against a small fixture vault; it has been tried on a real vault of ~1050 notes (see "Real vault" below).
 
 ## How it works
 
@@ -23,7 +23,8 @@ Tools (all read-only, in `app/agent.py`; the logic is in `app/vault.py`):
 Two guards make the answers trustworthy:
 
 - **Safety:** the vault is read-only and every path is checked: anything outside the vault folder (`../..`, absolute paths, symlinks pointing out), non-Markdown files and the `.obsidian`, `.git` and `.trash` folders are rejected. A rejected path is sent back to the model as a message, never as file content.
-- **Real sources:** an output validator checks that every path in `sources` is a note that exists in the vault; if not, the model is asked to correct it.
+- **Real sources:** an output validator checks that every path in `sources` is a note that exists in the vault **and that the model actually read it** (a search hit only shows a snippet); if not, the model is asked to correct it. Without the second rule, on the real vault the model said "nothing about quantum computing" and still listed 10 search hits as sources.
+- **Not everything is a note:** Excalidraw drawings (`*.excalidraw.md`, mostly compressed JSON) are ignored, and a listing longer than 200 notes is cut telling the model how many were left out (otherwise it would think the cut list is the whole vault).
 
 ## Setup
 
@@ -32,10 +33,13 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements-dev.txt
 
-ollama pull qwen3:14b        # ~9 GB, the default model
+ollama pull qwen3:14b                          # ~9 GB
+ollama create qwen3:14b-16k -f Modelfile       # the default model: qwen3:14b with a 16k context window
 ```
 
 Ollama must be running (`ollama serve`, or the menu bar app).
+
+Why the second command: Ollama's default context window is 4096 tokens, too small for real notes. When it fills up, Ollama drops the oldest tokens, **including the instructions**, without any error. The window can only be changed per model (the OpenAI-compatible API ignores `num_ctx`), so the `Modelfile` creates an alias of `qwen3:14b` with `num_ctx 16384`. It does not copy the weights (`ollama rm qwen3:14b-16k` removes it) and it uses about 2 GB more memory. You can check it with `ollama ps` (the CONTEXT column).
 
 ## Using it
 
@@ -72,7 +76,7 @@ curl -s "http://127.0.0.1:8000/ask?question=What%20did%20I%20write%20about%20vid
 Environment variables:
 
 - `VAULT_PATH`: the folder of the vault (required).
-- `MODEL`: `provider:model`, default `ollama:qwen3:14b`.
+- `MODEL`: `provider:model`, default `ollama:qwen3:14b-16k`.
 - `OLLAMA_BASE_URL`: default `http://localhost:11434/v1`.
 
 ## Tests
@@ -104,15 +108,23 @@ Other things learned:
 
 - The search snippet matters: the first version returned the tag line of the frontmatter (`- ollama`) and the model answered "not found" without reading the note. Snippets now come from the body, and the instructions tell the model to read a note before saying it lacks the answer.
 - Requiring every query word to match was too strict (a whole phrase with one different word found nothing); matching any word and ranking works better.
-- Ollama's default context window is small: raise it (for example `OLLAMA_CONTEXT_LENGTH=16384 ollama serve`) so long notes are not cut off. Not needed for the fixture vault.
+- The context window matters (see Setup): with the default 4096 tokens the agent wandered on the real vault (it read 11 notes for one question and answered about an unrelated note); with 16k it read the right note in 3 calls.
 
 Other candidates for 24 GB of RAM, not tried yet (approximate, check ollama.com/library): `gpt-oss:20b`, `qwen3:30b-a3b`, `mistral-small3.2:24b`, `gemma3:12b`.
+
+## Real vault
+
+Tried on a real vault of ~1050 notes (not included here), through the agent, with `qwen3:14b-16k` and thinking off. Five questions: a note I knew, a project note, a link in a list, a topic that is not in the vault, and a broad topic (Kubernetes). Few runs, not a benchmark:
+
+- **5 of 5 good** after the fixes above: the right note was found and read, the answer was in the language of the question, and the sources were the notes it read (empty for the topic that is not in the vault).
+- **Speed:** 14 to 42 seconds per question; the first one after loading the model took about 100 seconds. `list` and `search` over 1050 notes take about 1 second each (they read the files on every call; there is no index).
+- Before the fixes: 4096-token context, a 200-note listing cut without saying so, and unread sources cited. Those are what the notes above describe.
 
 ## Plan
 
 1. ~~Agent with PydanticAI + Ollama, basic tools, `VAULT_PATH`, tests on the fixture vault.~~ Done.
 2. ~~A FastAPI endpoint and a CLI (Typer) to ask questions.~~ Done.
-3. Try it on the real vault with 10 to 15 real questions: check speed, quality and that long notes fit in the context window.
+3. ~~Try it on the real vault.~~ First round done (5 questions). A bigger round with 10 to 15 questions would give better numbers.
 4. Add `notes_by_tag(tag)` and `backlinks(note)` (the tags are in the frontmatter, links are `[[wikilinks]]`).
 5. Optional: embeddings (`nomic-embed-text` or `bge-m3` through Ollama) if keyword search falls short.
 6. Optional: the same agent with the OpenAI Agents SDK and LangChain, to compare (like in python-api).

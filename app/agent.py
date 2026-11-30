@@ -1,18 +1,23 @@
 import os
 
 from pydantic_ai import Agent, ModelRetry, RunContext
+from pydantic_ai.messages import ToolCallPart, ToolReturnPart
 from pydantic_ai.settings import ModelSettings
 
 from app.schemas import NotesAnswer
-from app.vault import SearchHit, Vault, VaultError
+from app.vault import MAX_LISTED_NOTES, SearchHit, Vault, VaultError
 
 # Model to use, in provider:model format. It is read from the MODEL environment variable so it can
 # be changed without touching the code. By default, a local model with Ollama (free, no key):
 # it requires Ollama to be running and the model to be pulled (ollama pull qwen3:14b).
 #
 # Why qwen3:14b: with tools plus structured output, qwen2.5:7b usually answers in plain text instead
-# of calling the output tool and the run fails (see README). qwen3:14b follows the format.
-MODEL = os.getenv("MODEL", "ollama:qwen3:14b")
+# of calling the output tool and the run fails (see README).
+# Why the "-16k" variant: Ollama's default context window (4096 tokens) is too small for real notes
+# and, when it fills up, the instructions are the first thing dropped. It can only be changed per
+# model (the OpenAI-compatible API ignores num_ctx), so the project has a Modelfile that creates
+# qwen3:14b-16k: `ollama create qwen3:14b-16k -f Modelfile`.
+MODEL = os.getenv("MODEL", "ollama:qwen3:14b-16k")
 
 # PydanticAI requires OLLAMA_BASE_URL to use the Ollama provider. If you did not define it,
 # we use Ollama's default local address.
@@ -48,6 +53,18 @@ agent = Agent(
 )
 
 
+# A long listing would flood the model's context window, so it is cut. The model is told how many
+# notes were left out (otherwise it would believe the cut list is the whole vault).
+def cut_listing(notes: list[str]) -> list[str]:
+    if len(notes) <= MAX_LISTED_NOTES:
+        return notes
+    left_out = len(notes) - MAX_LISTED_NOTES
+    return [
+        *notes[:MAX_LISTED_NOTES],
+        f"... and {left_out} more notes not shown. List a subfolder or use search_notes.",
+    ]
+
+
 # These tools are read-only and only see the vault folder (see app/vault.py). A VaultError becomes
 # ModelRetry: the message goes back to the model so it can correct its call, instead of failing.
 @agent.tool
@@ -75,13 +92,37 @@ def list_notes(ctx: RunContext[Vault], folder: str = "") -> list[str]:
     """List the paths of the notes in a folder of the vault and its subfolders.
     Leave the folder empty to list the whole vault."""
     try:
-        return ctx.deps.list_notes(folder)
+        return cut_listing(ctx.deps.list_notes(folder))
     except VaultError as error:
         raise ModelRetry(str(error))
 
 
-# The model must cite real notes: if a source does not exist in the vault (an invented path or a
-# typo), the model is asked to correct it. This is the guard against made-up sources.
+# The notes the model really read in this run: the successful read_note calls. A search result only
+# shows a snippet, so a note that appeared only in a search was not read.
+def notes_read(ctx: RunContext[Vault]) -> set[str]:
+    requested = {}
+    for message in ctx.messages:
+        for part in message.parts:
+            if isinstance(part, ToolCallPart) and part.tool_name == "read_note":
+                requested[part.tool_call_id] = part.args_as_dict().get("path", "")
+    read = set()
+    for message in ctx.messages:
+        for part in message.parts:
+            if (
+                isinstance(part, ToolReturnPart)
+                and part.tool_name == "read_note"
+                and part.outcome != "retried"
+                and part.tool_call_id in requested
+            ):
+                read.add(ctx.deps.normalize(requested[part.tool_call_id]))
+    return read
+
+
+# The model must cite only real notes that it read. Two guards against made-up or sloppy sources,
+# each sending the model back to correct itself:
+#  - a source that is not a note in the vault (an invented path or a typo);
+#  - a source the model did not read (for example every search hit, when the answer says the
+#    notes have nothing about the question).
 @agent.output_validator
 def check_sources(ctx: RunContext[Vault], output: NotesAnswer) -> NotesAnswer:
     missing = [source for source in output.sources if not ctx.deps.exists(source)]
@@ -89,6 +130,13 @@ def check_sources(ctx: RunContext[Vault], output: NotesAnswer) -> NotesAnswer:
         raise ModelRetry(
             f"These sources are not notes in the vault: {missing}. "
             "List only paths that the tools returned."
+        )
+    read = notes_read(ctx)
+    unread = [source for source in output.sources if ctx.deps.normalize(source) not in read]
+    if unread:
+        raise ModelRetry(
+            f"You cited notes you did not read: {unread}. List only the notes you read with "
+            "read_note and used for the answer (an empty list if none helped)."
         )
     return output
 

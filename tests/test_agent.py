@@ -2,9 +2,9 @@ import pytest
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from app.agent import agent, vault_from_env
+from app.agent import agent, cut_listing, vault_from_env
 from app.schemas import NotesAnswer
-from app.vault import VaultError
+from app.vault import MAX_LISTED_NOTES, VaultError
 from tests.helpers import final_answer, retries_in, returns_in
 
 
@@ -43,18 +43,57 @@ def test_agent_searches_reads_and_answers_with_sources(vault):
 
 # The model must cite real notes: an invented source is sent back to the model to correct it.
 def test_invented_sources_are_sent_back_to_the_model(vault):
-    calls = []
-
     def scripted(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        calls.append(len(retries_in(messages)))
+        returns = returns_in(messages)
         if not retries_in(messages):
             return final_answer(info, answer="Something.", sources=["Invented/Note.md"])
+        if "read_note" not in returns:
+            return ModelResponse(
+                parts=[ToolCallPart("read_note", {"path": "Projects/Ollama setup.md"})]
+            )
         return final_answer(info, answer="Something.", sources=["Projects/Ollama setup.md"])
 
     with agent.override(model=FunctionModel(scripted)):
         result = agent.run_sync("Anything about Ollama?", deps=vault)
 
-    assert calls == [0, 1]  # one retry
+    assert result.output.sources == ["Projects/Ollama setup.md"]
+
+
+# Only notes that were read can be cited. On a real vault the model said "the notes have nothing
+# about this" and still listed every search hit as a source; now that is sent back to it.
+def test_sources_that_were_only_in_search_results_are_sent_back_to_the_model(vault):
+    retry_messages = []
+
+    def scripted(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        returns = returns_in(messages)
+        if "search_notes" not in returns:
+            return ModelResponse(parts=[ToolCallPart("search_notes", {"query": "ollama"})])
+        retries = retries_in(messages)
+        if not retries:
+            # Cites a note that appeared in the search but was never read.
+            return final_answer(info, answer="Not found.", sources=["Projects/Ollama setup.md"])
+        retry_messages.extend(str(part.content) for part in retries)
+        return final_answer(info, answer="Not found.", sources=[])
+
+    with agent.override(model=FunctionModel(scripted)):
+        result = agent.run_sync("Anything about Kubernetes?", deps=vault)
+
+    assert any("did not read" in message for message in retry_messages)
+    assert result.output.sources == []
+
+
+# A note that was read can be cited even if the model wrote its path in another form.
+def test_a_read_note_can_be_cited_with_an_equivalent_path(vault):
+    def scripted(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if "read_note" not in returns_in(messages):
+            return ModelResponse(
+                parts=[ToolCallPart("read_note", {"path": "./Projects//Ollama setup.md"})]
+            )
+        return final_answer(info, answer="Five minutes.", sources=["Projects/Ollama setup.md"])
+
+    with agent.override(model=FunctionModel(scripted)):
+        result = agent.run_sync("How long?", deps=vault)
+
     assert result.output.sources == ["Projects/Ollama setup.md"]
 
 
@@ -97,3 +136,18 @@ def test_vault_path_comes_from_the_environment(monkeypatch, tmp_path):
 
     monkeypatch.setenv("VAULT_PATH", str(tmp_path))
     assert vault_from_env().root == tmp_path.resolve()
+
+
+# A cut listing must say so: otherwise the model would think the notes it sees are the whole vault.
+def test_a_long_listing_is_cut_and_says_how_many_notes_are_missing():
+    notes = [f"note-{number}.md" for number in range(MAX_LISTED_NOTES + 30)]
+
+    shown = cut_listing(notes)
+
+    assert shown[:MAX_LISTED_NOTES] == notes[:MAX_LISTED_NOTES]
+    assert len(shown) == MAX_LISTED_NOTES + 1
+    assert "30 more notes" in shown[-1]
+
+
+def test_a_short_listing_is_not_changed():
+    assert cut_listing(["a.md", "b.md"]) == ["a.md", "b.md"]

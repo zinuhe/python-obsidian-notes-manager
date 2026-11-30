@@ -5,7 +5,12 @@ from pydantic import BaseModel
 # Folders Obsidian and Git create inside a vault: they are not notes and are never listed.
 IGNORED_FOLDERS = {".obsidian", ".git", ".trash"}
 
+# Obsidian's Excalidraw plugin stores drawings as "name.excalidraw.md": the file is mostly
+# compressed JSON of the drawing, so it is not readable text and only adds noise to the search.
+EXCALIDRAW_SUFFIX = ".excalidraw.md"
+
 # Limits so one tool call cannot flood the model's context window.
+# (A listing longer than MAX_LISTED_NOTES is cut by the agent, which says how many were left out.)
 MAX_LISTED_NOTES = 200
 MAX_NOTE_CHARS = 8000
 MAX_SEARCH_RESULTS = 10
@@ -72,24 +77,35 @@ class Vault:
             path
             for path in base.rglob("*.md")
             # Skip symlinks to files outside the vault, and hidden Obsidian/Git folders.
-            if path.resolve().is_relative_to(self.root) and self._is_visible(path)
+            if path.resolve().is_relative_to(self.root)
+            and self._is_visible(path)
+            and not path.name.endswith(EXCALIDRAW_SUFFIX)
         )
 
     def _relative(self, path: Path) -> str:
         return path.relative_to(self.root).as_posix()
 
     def list_notes(self, folder: str = "") -> list[str]:
-        notes = [self._relative(path) for path in self._notes_under(folder)]
-        return notes[:MAX_LISTED_NOTES]
+        return [self._relative(path) for path in self._notes_under(folder)]
 
     def read_note(self, path: str) -> str:
         file = self._resolve(path)
-        if file.suffix != ".md" or not file.is_file() or not self._is_visible(file):
+        if (
+            file.suffix != ".md"
+            or file.name.endswith(EXCALIDRAW_SUFFIX)
+            or not file.is_file()
+            or not self._is_visible(file)
+        ):
             raise VaultError(f"Note not found: {path}")
         text = file.read_text(encoding="utf-8", errors="replace")
         if len(text) > MAX_NOTE_CHARS:
             return text[:MAX_NOTE_CHARS] + f"\n\n[Note truncated: {len(text)} characters in total]"
         return text
+
+    # The canonical form of a note path ("./Projects//x.md" and "Projects/x.md" are the same note),
+    # so paths coming from the model can be compared. Raises VaultError if it is outside the vault.
+    def normalize(self, path: str) -> str:
+        return self._relative(self._resolve(path))
 
     def exists(self, path: str) -> bool:
         try:
